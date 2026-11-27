@@ -1,0 +1,22 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Dados, vídeos, modelos e saídas (grandes demais / gerados localmente)
+data/*
+!data/README.md
+runs/
+*.mp4
+*.pt
+
+# Jupyter / sistema
+.ipynb_checkpoints/
+.DS_Store
+.env

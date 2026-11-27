@@ -1,0 +1,31 @@
+[project]
+name = "headcoach"
+version = "0.1.0"
+description = "Análise tática de futebol com visão computacional, machine learning e IA"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=2.14.0",
+    "gdown>=6.5.2",
+    "matplotlib>=3.11.2",
+    "mplsoccer>=1.8.1",
+    "numpy>=2.4.6",
+    "opencv-python>=5.1.0.95",
+    "pandas>=3.1.1",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.17.1",
+    "statsbombpy>=1.22.0",
+    "ultralytics>=8.4.220",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "jupyter>=1.1.1",
+    "nbconvert>=7.17.2",
+    "nbformat>=5.11.1",
+]
