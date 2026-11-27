@@ -41,6 +41,36 @@ class Trilha:
     historico: deque = field(default_factory=lambda: deque(maxlen=30))
     # votos de time: cada frame a classificação de cor "vota" num time
     votos_time: Counter = field(default_factory=Counter)
+    # Posição no CAMPO, em metros (preenchida só quando há homografia)
+    posicao_campo: tuple[float, float] | None = None
+    # (n_frame, x_m, y_m) das últimas posições no campo: 50 frames = 2 s a 25 fps
+    historico_campo: deque = field(default_factory=lambda: deque(maxlen=50))
+
+    def atualizar_campo(self, n_frame: int, x: float, y: float, suavizacao: float = 0.7) -> None:
+        """
+        Guarda a nova posição em metros, suavizada.
+
+        O "pé" da caixa treme alguns pixels de um frame para o outro; do outro
+        lado do campo, 3 pixels podem ser 1 metro. A média móvel exponencial
+        (nova = a*antiga + (1-a)*medida) amortece esse tremor.
+        """
+        if self.posicao_campo is not None:
+            a = suavizacao
+            x = a * self.posicao_campo[0] + (1 - a) * x
+            y = a * self.posicao_campo[1] + (1 - a) * y
+        self.posicao_campo = (x, y)
+        self.historico_campo.append((n_frame, x, y))
+
+    def velocidade_kmh(self, fps: float, janela: int = 12) -> float | None:
+        """Velocidade média nos últimos `janela` registros, em km/h."""
+        if len(self.historico_campo) < 2:
+            return None
+        recentes = list(self.historico_campo)[-janela:]
+        (n0, x0, y0), (n1, x1, y1) = recentes[0], recentes[-1]
+        if n1 == n0:
+            return None
+        metros_por_segundo = np.hypot(x1 - x0, y1 - y0) / ((n1 - n0) / fps)
+        return metros_por_segundo * 3.6
 
     @property
     def time(self) -> int | None:
@@ -69,7 +99,8 @@ class Rastreador:
         self.distancia_maxima = distancia_maxima
         self.max_frames_perdido = max_frames_perdido
         self.suavizacao = suavizacao
-        self.trilhas: list[Trilha] = []
+        self.trilhas: list[Trilha] = []  # trilhas "vivas"
+        self.todas_trilhas: list[Trilha] = []  # histórico de todas que já existiram
         self._proximo_id = 1
 
     def atualizar(self, deteccoes: list[Deteccao]) -> list[Trilha]:
@@ -120,6 +151,7 @@ class Rastreador:
                 nova = Trilha(id=self._proximo_id, deteccao=det)
                 nova.historico.append(det.pe)
                 self.trilhas.append(nova)
+                self.todas_trilhas.append(nova)
                 self._proximo_id += 1
 
         # Devolve só quem foi visto NESTE frame

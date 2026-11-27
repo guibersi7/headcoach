@@ -112,7 +112,7 @@ usar Google Colab / Kaggle (GPU grátis).
 | 0 Fundamentos | contínuo | Friends of Tracking + Soccermatics |
 | 1 Eventos | ✅ notebook pronto | exercícios do notebook; outros jogos |
 | 2 Tracking | ✅ notebook pronto | pitch control (Voronoi) |
-| 3 Visão computacional | ✅ pipeline v1 (detecção, times, rastreamento, desenho) | homografia (pixels → metros), fine-tuning da bola |
+| 3 Visão computacional | ✅ pipeline v1 (detecção, times, rastreamento, desenho) + ✅ homografia (metros, câmera em movimento, radar, CSV) | detecção automática dos pontos do campo; rastreador em metros; fine-tuning da bola |
 | 4 Padrões e falhas | ✅ v1 (formação, espaços, compactação, transição) | gatilhos de pressão; rodar com dados da Fase 3 |
 | 5 Assistente IA | ✅ v1 (relatório a partir do JSON) | chat com tool use; interface Streamlit |
 

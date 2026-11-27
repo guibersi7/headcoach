@@ -1,0 +1,14 @@
+{
+  "video": "data/videos/exemplo_bundesliga.mp4",
+  "frame": 0,
+  "campo": {"comprimento": 105.0, "largura": 68.0},
+  "pontos": {
+    "meio_topo": [1091.5, 329.0],
+    "circulo_topo": [1069.0, 448.0],
+    "circulo_baixo": [1043.0, 586.0],
+    "meio_baixo": [964.0, 946.5],
+    "circulo_esq": [747.0, 500.0],
+    "circulo_dir": [1363.0, 528.0],
+    "area_esq_frente_topo": [131.5, 371.0]
+  }
+}

@@ -1,19 +1,32 @@
 """
-Pipeline completo: vídeo de entrada -> vídeo anotado.
+Pipeline completo: vídeo de entrada -> vídeo anotado (+ posições em metros).
 
     frame ──► detector (YOLO) ──► filtro do campo ──► rastreador (IDs)
                                                       │
-                     classificador de times (cor) ◄───┘
+                     classificador de times (cor) ◄───┤
                                                       │
+          [com calibração] homografia + câmera ◄──────┤  pixels -> metros
                                                       ▼
-                                   desenho (caixas, rastros, conexões, bloco)
+                     desenho (caixas, rastros, conexões, bloco, radar)
+                                                      ▼
+                       CSV com a posição de cada jogador em metros
 """
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
+import numpy as np
+import pandas as pd
+
 from headcoach.vision import desenho
+from headcoach.vision.campo import mascara_campo
 from headcoach.vision.detector import DetectorJogadores
+from headcoach.vision.homografia import (AcompanhadorCamera, aplicar, desenhar_linhas_campo, homografia_dlt,
+                                         refinar_homografia)
+from headcoach.vision.modelo_campo import ModeloCampo
+from headcoach.vision.radar import Radar, colar
 from headcoach.vision.rastreador import Rastreador
 from headcoach.vision.times import OUTROS, ClassificadorTimes, cor_camisa
 from headcoach.vision.video import GravadorVideo, info_video, ler_frames
@@ -28,6 +41,9 @@ class Opcoes:
     rastros: bool = True  # trajetória recente de cada jogador
     analisar_os_dois_times: bool = False  # conexões/bloco também para o nosso time
     frames_calibracao: int = 30  # quantos frames usar para aprender as cores
+    calibracao: Path | None = None  # JSON de calibração do campo (ativa a homografia)
+    linhas_campo: bool = False  # desenha as linhas do modelo projetadas (para conferir a homografia)
+    radar: bool = True  # minimapa (só com calibração)
 
 
 def calibrar_times(video: Path, detector: DetectorJogadores, n_frames: int) -> ClassificadorTimes:
@@ -46,9 +62,39 @@ def calibrar_times(video: Path, detector: DetectorJogadores, n_frames: int) -> C
     return classificador
 
 
+def carregar_calibracao(caminho: Path, frame: np.ndarray | None = None) -> tuple[np.ndarray, ModeloCampo, int]:
+    """
+    Lê o JSON gerado por scripts/calibrar_campo.py e devolve
+    (H imagem->campo, modelo do campo, frame em que a calibração foi feita).
+    Se `frame` for passado, refina H pelas linhas do campo nesse frame.
+    """
+    dados = json.loads(Path(caminho).read_text())
+    modelo = ModeloCampo(**dados.get("campo", {}))
+    ref = modelo.pontos_referencia()
+    pts_img = np.array([dados["pontos"][k] for k in dados["pontos"]], float)
+    pts_campo = np.array([ref[k] for k in dados["pontos"]], float)
+    H = homografia_dlt(pts_img, pts_campo)
+    if frame is not None:
+        H, _ = refinar_homografia(H, frame, modelo)
+    return H, modelo, int(dados.get("frame", 0))
+
+
+def area_visivel(frame: np.ndarray, H: np.ndarray, modelo: ModeloCampo) -> np.ndarray | None:
+    """Polígono (em metros) do pedaço do campo que a câmera está mostrando."""
+    contornos, _ = cv2.findContours(mascara_campo(frame), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contornos:
+        return None
+    poligono = cv2.approxPolyDP(max(contornos, key=cv2.contourArea), 15, True).reshape(-1, 2)
+    pts = aplicar(H, poligono)
+    pts[:, 0] = np.clip(pts[:, 0], -modelo.mx, modelo.mx)
+    pts[:, 1] = np.clip(pts[:, 1], -modelo.my, modelo.my)
+    return pts
+
+
 def processar_video(entrada: str | Path, saida: str | Path, opcoes: Opcoes = Opcoes()) -> ClassificadorTimes:
     entrada, saida = Path(entrada), Path(saida)
     info = info_video(entrada)
+    fps = info["fps"]
     detector = DetectorJogadores()
 
     print("1/2 Aprendendo as cores dos times...")
@@ -57,21 +103,45 @@ def processar_video(entrada: str | Path, saida: str | Path, opcoes: Opcoes = Opc
         nome = {0: "Time 0 (escuro)", 1: "Time 1 (claro)", OUTROS: "Outros/árbitro"}[time]
         print(f"   {nome}: cor média BGR = {cor}")
 
+    # --- Homografia (opcional)
+    acompanhador, radar, modelo, inicio = None, None, None, 0
+    if opcoes.calibracao:
+        dados = json.loads(Path(opcoes.calibracao).read_text())
+        inicio = int(dados.get("frame", 0))
+        primeiro = next(ler_frames(entrada, inicio=inicio, maximo=1))
+        H, modelo, _ = carregar_calibracao(opcoes.calibracao, primeiro)
+        acompanhador = AcompanhadorCamera(H, modelo)
+        radar = Radar(modelo, px_por_metro=4.5) if opcoes.radar else None
+        print(f"   Homografia carregada de {opcoes.calibracao} (frame {inicio})")
+
     print("2/2 Detectando, rastreando e desenhando...")
     rastreador = Rastreador()
     adv = opcoes.time_adversario
-    total = opcoes.max_frames or info["total_frames"]
+    total = opcoes.max_frames or (info["total_frames"] - inicio)
+    registros = []  # uma linha por jogador por frame (para o CSV)
 
-    with GravadorVideo(saida, info["fps"], info["largura"], info["altura"]) as gravador:
-        for n, frame in enumerate(ler_frames(entrada, maximo=opcoes.max_frames)):
+    with GravadorVideo(saida, fps, info["largura"], info["altura"]) as gravador:
+        for n, frame in enumerate(ler_frames(entrada, inicio=inicio, maximo=opcoes.max_frames)):
             pessoas, bolas = detector.detectar(frame)
             visiveis = rastreador.atualizar(pessoas)
 
-            # Cada frame, a cor da camisa "vota" no time de cada trilha
             for trilha in visiveis:
                 time = classificador.classificar(frame, trilha.deteccao)
                 if time is not None:
                     trilha.votos_time[time] += 1
+
+            # --- Pixels -> metros
+            H = None
+            if acompanhador:
+                H = acompanhador.atualizar(frame, pessoas)
+                pes = np.array([t.deteccao.pe for t in visiveis]).reshape(-1, 2)
+                for trilha, (x, y) in zip(visiveis, aplicar(H, pes) if len(pes) else []):
+                    trilha.atualizar_campo(n, float(x), float(y))
+                    registros.append({"frame": inicio + n, "tempo_s": round((inicio + n) / fps, 3), "id": trilha.id,
+                                      "x_m": round(trilha.posicao_campo[0], 2), "y_m": round(trilha.posicao_campo[1], 2),
+                                      "x_px": round(trilha.deteccao.pe[0], 1), "y_px": round(trilha.deteccao.pe[1], 1)})
+                if opcoes.linhas_campo:
+                    desenhar_linhas_campo(frame, H, modelo, cor=(255, 0, 255), espessura=1)
 
             adversarios = [t for t in visiveis if t.time == adv]
             nossos = [t for t in visiveis if t.time not in (adv, OUTROS, None)]
@@ -91,21 +161,45 @@ def processar_video(entrada: str | Path, saida: str | Path, opcoes: Opcoes = Opc
                 if opcoes.rastros:
                     desenho.desenhar_rastro(frame, trilha, cor)
                 desenho.desenhar_elipse_pe(frame, trilha, cor)
-                prefixo = "ADV" if trilha.time == adv else ("ARB" if trilha.time == OUTROS else "")
-                desenho.desenhar_caixa(frame, trilha, cor, f"{prefixo} {trilha.id}".strip())
+                prefixo = "ADV " if trilha.time == adv else ("ARB " if trilha.time == OUTROS else "")
+                rotulo = f"{prefixo}{trilha.id}"
+                vel = trilha.velocidade_kmh(fps) if H is not None else None
+                if vel is not None and vel >= 1:
+                    rotulo += f" {vel:.0f}km/h"
+                desenho.desenhar_caixa(frame, trilha, cor, rotulo)
 
             desenho.desenhar_bola(frame, bolas)
-            desenho.desenhar_painel(
-                frame,
-                [
-                    f"Frame {n + 1}/{total}",
-                    f"Adversarios visiveis: {len(adversarios)}",
-                    f"Nosso time visivel: {len(nossos)}",
-                ],
-            )
+
+            painel = [f"Frame {n + 1}/{total}", f"Adversarios visiveis: {len(adversarios)}",
+                      f"Nosso time visivel: {len(nossos)}"]
+            if H is not None and len(adversarios) >= 3:
+                pts = np.array([t.posicao_campo for t in adversarios])
+                painel.append(f"Bloco ADV (visivel): {np.ptp(pts[:, 0]):.0f} m x {np.ptp(pts[:, 1]):.0f} m")
+            desenho.desenhar_painel(frame, painel)
+
+            if radar is not None and H is not None:
+                cor_radar = lambda t: desenho.cor_do_time(t.time, adv)  # noqa: E731
+                img_radar = radar.desenhar(
+                    jogadores=[(t.id, t.posicao_campo, cor_radar(t)) for t in visiveis],
+                    blocos=[(np.array([t.posicao_campo for t in adversarios]).reshape(-1, 2), desenho.VERMELHO)],
+                    rastros=[(np.array([(x, y) for _, x, y in t.historico_campo]), cor_radar(t)) for t in visiveis],
+                    area_visivel=area_visivel(frame, H, modelo),
+                )
+                colar(frame, img_radar, "superior_direito")
+
             gravador.escrever(frame)
             if (n + 1) % 50 == 0:
                 print(f"   {n + 1}/{total} frames")
+
+    if registros:
+        # Time FINAL de cada ID (voto da maioria no vídeo todo), aplicado a todas as linhas
+        todos = {t.id: t for t in rastreador.todas_trilhas}
+        nome_time = {adv: "adversario", OUTROS: "outros", None: "desconhecido"}
+        df = pd.DataFrame(registros)
+        df["time"] = df["id"].map(lambda i: nome_time.get(todos[i].time, "nosso") if i in todos else "desconhecido")
+        csv = saida.with_name(saida.stem.replace("_anotado", "") + "_tracking.csv")
+        df.to_csv(csv, index=False)
+        print(f"Posições em metros salvas em {csv}")
 
     print(f"Pronto! Vídeo salvo em {saida}")
     return classificador
