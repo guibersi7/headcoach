@@ -44,6 +44,10 @@ class Deteccao:
     y2: float
     confianca: float
     classe: int
+    # Preenchidos depois, pelo pipeline:
+    campo: tuple[float, float] | None = None  # posição do pé em METROS (se houver homografia)
+    time_cor: int | None = None  # time sugerido pela cor da camisa NESTE frame
+    cor: "np.ndarray | None" = None  # cor mediana da camisa (Lab), usada pelo rastreador
 
     @property
     def pe(self) -> tuple[float, float]:

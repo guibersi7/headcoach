@@ -123,20 +123,29 @@ def processar_video(entrada: str | Path, saida: str | Path, opcoes: Opcoes = Opc
     with GravadorVideo(saida, fps, info["largura"], info["altura"]) as gravador:
         for n, frame in enumerate(ler_frames(entrada, inicio=inicio, maximo=opcoes.max_frames)):
             pessoas, bolas = detector.detectar(frame)
-            visiveis = rastreador.atualizar(pessoas)
 
-            for trilha in visiveis:
-                time = classificador.classificar(frame, trilha.deteccao)
-                if time is not None:
-                    trilha.votos_time[time] += 1
+            # --- Cor da camisa de cada detecção (o rastreador usa para evitar trocar IDs entre times)
+            for det in pessoas:
+                det.cor = cor_camisa(frame, det)  # cor (Lab): a "aparência" usada pelo rastreador
+                det.time_cor = classificador.classificar_cor(det.cor)
 
-            # --- Pixels -> metros
+            # --- Pixels -> metros ANTES de rastrear: o rastreador passa a trabalhar no campo real
             H = None
             if acompanhador:
                 H = acompanhador.atualizar(frame, pessoas)
-                pes = np.array([t.deteccao.pe for t in visiveis]).reshape(-1, 2)
-                for trilha, (x, y) in zip(visiveis, aplicar(H, pes) if len(pes) else []):
-                    trilha.atualizar_campo(n, float(x), float(y))
+                if pessoas:
+                    for det, (x, y) in zip(pessoas, aplicar(H, np.array([d.pe for d in pessoas]))):
+                        det.campo = (float(x), float(y))
+
+            visiveis = rastreador.atualizar(pessoas)
+
+            for trilha in visiveis:
+                if trilha.deteccao.time_cor is not None:
+                    trilha.votos_time[trilha.deteccao.time_cor] += 1
+
+            if H is not None:
+                for trilha in visiveis:
+                    trilha.atualizar_campo(n, *trilha.deteccao.campo)
                     registros.append({"frame": inicio + n, "tempo_s": round((inicio + n) / fps, 3), "id": trilha.id,
                                       "x_m": round(trilha.posicao_campo[0], 2), "y_m": round(trilha.posicao_campo[1], 2),
                                       "x_px": round(trilha.deteccao.pe[0], 1), "y_px": round(trilha.deteccao.pe[1], 1)})

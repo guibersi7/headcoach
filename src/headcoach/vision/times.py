@@ -16,6 +16,11 @@ amarelo acabava "puxado" para o time de camisa vermelha.
 Goleiros usam cor diferente e, por enquanto, podem cair em "outros" ou no
 grupo de cor mais próximo: é uma limitação conhecida.
 
+Damos METADE do peso ao L (brilho) no agrupamento. Motivo: o que distingue o
+amarelo do árbitro do branco de um time é a TONALIDADE (canal b: azul<->amarelo),
+não o brilho, que os dois têm alto. Com peso total no L, o árbitro caía no grupo
+do time de branco. Isso também deixa a separação menos sensível a sombras.
+
 Por que o espaço de cor Lab? Nele, a distância numérica entre duas cores é
 parecida com a diferença que o olho humano percebe. No BGR, dois tons que
 parecem iguais podem estar "longe" numericamente. Isso ajuda o K-Means.
@@ -29,6 +34,7 @@ from headcoach.vision.campo import mascara_verde
 from headcoach.vision.detector import Deteccao
 
 OUTROS = -1  # rótulo para árbitros / não classificados
+PESOS_LAB = np.array([0.5, 1.0, 1.0], dtype=np.float32)  # peso de L, a, b no agrupamento
 
 
 def cor_camisa(frame: np.ndarray, det: Deteccao) -> np.ndarray | None:
@@ -63,7 +69,7 @@ class ClassificadorTimes:
 
     def treinar(self, amostras: list[np.ndarray]) -> None:
         """Recebe cores de camisa (Lab) de muitos jogadores e aprende os grupos."""
-        X = np.array(amostras, dtype=np.float32)
+        X = np.array(amostras, dtype=np.float32) * PESOS_LAB
         self.kmeans = KMeans(n_clusters=4, n_init=10, random_state=0).fit(X)
 
         # Quantos jogadores caíram em cada grupo?
@@ -72,7 +78,7 @@ class ClassificadorTimes:
         times, outros = ordem[:2], ordem[2:]
 
         # Para o resultado ser sempre igual: time 0 = camisa mais ESCURA (menor L)
-        centros = self.kmeans.cluster_centers_
+        centros = self.kmeans.cluster_centers_ / PESOS_LAB  # volta para Lab "normal"
         times = sorted(times, key=lambda c: centros[c][0])
         self.mapa_cluster_para_time = {int(times[0]): 0, int(times[1]): 1}
         for c in outros:
@@ -84,8 +90,11 @@ class ClassificadorTimes:
 
     def classificar(self, frame: np.ndarray, det: Deteccao) -> int | None:
         """Devolve 0, 1, OUTROS, ou None se não conseguiu medir a cor."""
-        cor = cor_camisa(frame, det)
+        return self.classificar_cor(cor_camisa(frame, det))
+
+    def classificar_cor(self, cor: np.ndarray | None) -> int | None:
+        """Mesmo que `classificar`, mas a partir de uma cor (Lab) já medida."""
         if cor is None or self.kmeans is None:
             return None
-        cluster = int(self.kmeans.predict(cor.reshape(1, -1).astype(np.float32))[0])
+        cluster = int(self.kmeans.predict((cor.reshape(1, -1) * PESOS_LAB).astype(np.float32))[0])
         return self.mapa_cluster_para_time[cluster]
