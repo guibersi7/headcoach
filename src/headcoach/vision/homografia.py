@@ -227,6 +227,9 @@ class AcompanhadorCamera:
         self._anterior = None  # (pontos-chave, descritores) do frame anterior
         self._n = 0
         self.ultimo_erro_px = float("nan")
+        # Quantos frames seguidos o refinamento falhou (linhas não encaixam).
+        # Muitos seguidos = provavelmente a transmissão CORTOU para outra câmera.
+        self.frames_sem_encaixe = 0
 
     def _caracteristicas(self, frame, caixas):
         cinza = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -251,6 +254,9 @@ class AcompanhadorCamera:
             H_ref, erro = refinar_homografia(self.H, frame, self.modelo, caixas)
             if np.isfinite(erro) and erro < 3.0:  # só aceita se o encaixe ficou bom
                 self.H, self.ultimo_erro_px = H_ref, erro
+                self.frames_sem_encaixe = 0
+            else:
+                self.frames_sem_encaixe += 1
         self._anterior = (kp, desc)
         self._n += 1
         return self.H

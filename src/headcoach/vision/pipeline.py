@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from headcoach.vision import desenho
+from headcoach.vision.calibracao_auto import calibrar_automatico
 from headcoach.vision.campo import mascara_campo
 from headcoach.vision.detector import DetectorJogadores
 from headcoach.vision.homografia import (AcompanhadorCamera, aplicar, desenhar_linhas_campo, homografia_dlt,
@@ -44,6 +45,7 @@ class Opcoes:
     calibracao: Path | None = None  # JSON de calibração do campo (ativa a homografia)
     linhas_campo: bool = False  # desenha as linhas do modelo projetadas (para conferir a homografia)
     radar: bool = True  # minimapa (só com calibração)
+    campo_auto: bool = False  # calibra o campo sozinho (sem JSON) e recalibra se a câmera cortar
 
 
 def calibrar_times(video: Path, detector: DetectorJogadores, n_frames: int) -> ClassificadorTimes:
@@ -113,6 +115,20 @@ def processar_video(entrada: str | Path, saida: str | Path, opcoes: Opcoes = Opc
         acompanhador = AcompanhadorCamera(H, modelo)
         radar = Radar(modelo, px_por_metro=4.5) if opcoes.radar else None
         print(f"   Homografia carregada de {opcoes.calibracao} (frame {inicio})")
+    elif opcoes.campo_auto:
+        # Tenta calibrar no primeiro frame; se não der (ex.: close), tenta 1 s depois, e assim por diante
+        modelo = ModeloCampo()
+        for k, f in enumerate(ler_frames(entrada, inicio=inicio, passo=int(fps), maximo=20)):
+            H, info_cal = calibrar_automatico(f, modelo)
+            if H is not None:
+                inicio += k * int(fps)
+                acompanhador = AcompanhadorCamera(H, modelo)
+                radar = Radar(modelo, px_por_metro=4.5) if opcoes.radar else None
+                print(f"   Campo calibrado automaticamente no frame {inicio} "
+                      f"(erro {info_cal['erro_px']} px, {info_cal['cobertura_linhas']:.0%} das linhas encaixadas)")
+                break
+        else:
+            print("   Não consegui calibrar o campo automaticamente: seguindo sem homografia.")
 
     print("2/2 Detectando, rastreando e desenhando...")
     rastreador = Rastreador()
@@ -133,6 +149,16 @@ def processar_video(entrada: str | Path, saida: str | Path, opcoes: Opcoes = Opc
             H = None
             if acompanhador:
                 H = acompanhador.atualizar(frame, pessoas)
+                # 1 s sem as linhas encaixarem: a câmera provavelmente cortou. Recalibra do zero.
+                if opcoes.campo_auto and acompanhador.frames_sem_encaixe >= int(fps):
+                    H_novo, _ = calibrar_automatico(frame, modelo, pessoas)
+                    if H_novo is not None:
+                        acompanhador.H, H = H_novo, H_novo
+                        print(f"   Recalibrado automaticamente no frame {inicio + n}")
+                    acompanhador.frames_sem_encaixe = 0
+                # Linhas ainda não encaixam (logo após um corte de câmera)? Então as posições
+                # em metros deste frame não são confiáveis: não vão para o CSV, radar nem velocidade.
+                homografia_ok = acompanhador.frames_sem_encaixe == 0
                 if pessoas:
                     for det, (x, y) in zip(pessoas, aplicar(H, np.array([d.pe for d in pessoas]))):
                         det.campo = (float(x), float(y))
@@ -143,6 +169,8 @@ def processar_video(entrada: str | Path, saida: str | Path, opcoes: Opcoes = Opc
                 if trilha.deteccao.time_cor is not None:
                     trilha.votos_time[trilha.deteccao.time_cor] += 1
 
+            if H is not None and not homografia_ok:
+                H = None  # daqui para baixo, este frame é tratado como "sem homografia"
             if H is not None:
                 for trilha in visiveis:
                     trilha.atualizar_campo(n, *trilha.deteccao.campo)
